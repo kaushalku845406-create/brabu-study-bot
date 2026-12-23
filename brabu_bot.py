@@ -2,96 +2,85 @@ import os
 import requests
 from bs4 import BeautifulSoup
 import urllib3
+import xml.etree.ElementTree as ET
 
-# यूनिवर्सिटी वेबसाइट्स पर अक्सर SSL एरर आता है, उसे इग्नोर करने के लिए
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-# ================= सेटिंग्स (यहाँ अपनी डिटेल्स डालो) =================
-BOT_TOKEN = os.environ.get("BOT_TOKEN", "यहाँ_अपना_BOT_TOKEN_डालो")
-CHAT_ID = os.environ.get("CHAT_ID", "@तुम्हारे_चैनल_का_यूजरनेम")  # जैसे: @brabustudy
-BRABU_URL = "https://www.brabu.ac.in/"  # या BRABU का नोटिस पेज URL
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
+CHAT_ID = os.environ.get("CHAT_ID", "")
 STATE_FILE = "last_notice.txt"
-# ====================================================================
 
 def get_latest_notice():
-    """BRABU की वेबसाइट से सबसे नया नोटिस निकालता है"""
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-    }
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+    
+    # 1. पहले BRABU की ऑफिशियल वेबसाइट (brabu.net) ट्राई करो
+    for url in ["https://www.brabu.net/", "https://brabu.ac.in/"]:
+        try:
+            res = requests.get(url, headers=headers, timeout=15, verify=False)
+            if res.status_code == 200:
+                soup = BeautifulSoup(res.text, "html.parser")
+                for link in soup.find_all("a", href=True):
+                    text = link.get_text(strip=True)
+                    href = link["href"].strip()
+                    if len(text) > 15 and any(k in href.lower() or k in text.lower() for k in ["notice", "pdf", "exam", "result", "date", "admission"]):
+                        if not href.startswith("http"):
+                            href = url.rstrip("/") + "/" + href.lstrip("/")
+                        return text, href
+        except Exception as e:
+            print(f"{url} से कनेक्ट नहीं हो पाया: {e}")
+
+    # 2. अगर यूनिवर्सिटी वेबसाइट डाउन/ब्लॉक है, तो Google News (BRABU Updates) से लेटेस्ट अपडेट निकालो
+    print("वेबसाइट ब्लॉक/डाउन है, अब BRABU लेटेस्ट न्यूज़ फीड चेक कर रहे हैं...")
     try:
-        response = requests.get(BRABU_URL, headers=headers, timeout=20, verify=False)
-        response.raise_for_status()
-        soup = BeautifulSoup(response.text, "html.parser")
-
-        # वेबसाइट पर नोटिस/लिंक ढूँढना (PDF या Notice लिंक को प्राथमिकता)
-        # नोट: अगर BRABU वेबसाइट का डिज़ाइन बदले, तो बस नीचे वाला हिस्सा एडजस्ट करना होगा
-        notice_links = soup.find_all("a", href=True)
-        
-        for link in notice_links:
-            text = link.get_text(strip=True)
-            href = link["href"].strip()
-            
-            # काम के नोटिस फ़िल्टर करना (जिनमें 'notice', 'exam', 'result', 'pdf' या लंबा टाइटल हो)
-            if len(text) > 15 and any(k in href.lower() or k in text.lower() for k in ["notice", "pdf", "exam", "result", "date", "admission"]):
-                # अगर लिंक अधूरा (relative) है तो पूरा URL बनाओ
-                if not href.startswith("http"):
-                    href = "https://www.brabu.ac.in/" + href.lstrip("/")
-                return text, href
-
-        return None, None
+        rss_url = "https://news.google.com/rss/search?q=BRABU+Muzaffarpur+OR+%22BRABU%22+exam+OR+notice&hl=en-IN&gl=IN&ceid=IN:en"
+        res = requests.get(rss_url, headers=headers, timeout=15)
+        root = ET.fromstring(res.content)
+        item = root.find("./channel/item")
+        if item is not None:
+            title = item.find("title").text
+            link = item.find("link").text
+            return title, link
     except Exception as e:
-        print(f"वेबसाइट चेक करने में एरर आया: {e}")
-        return None, None
+        print(f"RSS फीड में भी एरर आया: {e}")
+
+    return None, None
 
 def send_telegram_message(title, link):
-    """Telegram चैनल/ग्रुप में मैसेज भेजता है"""
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
-    
     message = (
-        f"🚨 <b>BRABU New Official Update!</b> 🚨\n\n"
-        f"📌 <b>नोटिस:</b> {title}\n\n"
-        f"🔗 <b>ऑफिशियल लिंक:</b> <a href='{link}'>यहाँ क्लिक करके देखें</a>\n\n"
+        f"🚨 <b>BRABU New Update!</b> 🚨\n\n"
+        f"📌 <b>अपडेट:</b> {title}\n\n"
+        f"🔗 <b>लिंक:</b> <a href='{link}'>यहाँ क्लिक करके देखें</a>\n\n"
         f"📚 फ्री नोट्स और अपडेट्स के लिए जुड़े रहें:\n"
         f"🌐 brabustudy.in | <b>Kaushal Sir Bot 🤖</b>"
     )
-    
-    payload = {
-        "chat_id": CHAT_ID,
-        "text": message,
-        "parse_mode": "HTML",
-        "disable_web_page_preview": False
-    }
-    
-    response = requests.post(url, data=payload)
-    if response.status_code == 200:
-        print("✅ Telegram पर मैसेज सफलतापूर्वक पोस्ट हो गया!")
+    payload = {"chat_id": CHAT_ID, "text": message, "parse_mode": "HTML"}
+    res = requests.post(url, data=payload)
+    if res.status_code == 200:
+        print("✅ Telegram पर मैसेज पोस्ट हो गया!")
         return True
     else:
-        print(f"❌ Telegram एरर: {response.text}")
+        print(f"❌ Telegram एरर: {res.text}")
         return False
 
 def main():
     title, link = get_latest_notice()
-    
     if not title:
-        print("कोई नया नोटिस नहीं मिला या वेबसाइट डाउन है।")
+        print("कोई अपडेट नहीं मिला।")
         return
 
-    # पिछला सेव किया गया नोटिस पढ़ो
     last_notice = ""
     if os.path.exists(STATE_FILE):
         with open(STATE_FILE, "r", encoding="utf-8") as f:
             last_notice = f.read().strip()
 
-    # अगर यह नोटिस नया है, तो पोस्ट करो और सेव करो
     if title != last_notice:
-        print(f"नया नोटिस मिला: {title}")
+        print(f"नया अपडेट मिला: {title}")
         if send_telegram_message(title, link):
             with open(STATE_FILE, "w", encoding="utf-8") as f:
                 f.write(title)
     else:
-        print("कोई नया अपडेट नहीं है (पुराना ही नोटिस है)।")
+        print("कोई नया अपडेट नहीं है।")
 
 if __name__ == "__main__":
     main()
-    
